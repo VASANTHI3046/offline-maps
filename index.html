@@ -158,9 +158,9 @@
 <div id="empty">
   <div class="card">
     <div class="ring"></div>
-    <h1>No offline map loaded</h1>
-    <p>Pick a <code>.pmtiles</code> file for your region (downloaded once, works forever after — see README for how to get one). It never leaves your device.</p>
-    <button class="chip active" id="btn-load-empty">Load map file</button>
+    <h1 id="empty-title">Loading map…</h1>
+    <p id="empty-text">Fetching Andhra Pradesh map data. This takes a few seconds on first load.</p>
+    <button class="chip active" id="btn-load-empty" hidden>Load map file</button>
   </div>
 </div>
 
@@ -338,6 +338,10 @@ $("btn-load-empty").onclick = pickFile;
       console.warn("Hosted map failed to load, falling back:", e);
     }
   }
+  // auto-load didn't happen or failed — now show the real "pick a file" prompt
+  $("empty-title").textContent = "No offline map loaded";
+  $("empty-text").textContent = "Pick a .pmtiles file for your region (downloaded once, works forever after — see README for how to get one). It never leaves your device.";
+  $("btn-load-empty").hidden = false;
   try{
     const handle = await idb.get("handle");
     if (!handle) return;
