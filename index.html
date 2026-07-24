@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Offroute — Offline Maps</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+
+<link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="https://unpkg.com/pmtiles@3.2.0/dist/pmtiles.js"></script>
+
+<style>
+  :root{
+    --bg: #f1f3f4;
+    --panel: #ffffff;
+    --line: #e2e4e7;
+    --ink: #202124;
+    --ink-dim: #5f6368;
+    --signal: #1a73e8;      /* GPS accent, Google-blue */
+    --signal-dim: #e8f0fe;
+    --warn: #d93025;
+    --mono: "IBM Plex Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+    --sans: "Roboto", -apple-system, "Segoe UI", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body{
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    overflow: hidden;
+  }
+
+  #map{ position:absolute; inset:0; }
+
+  /* ---- top instrument bar ---- */
+  #bar{
+    position:absolute; top:0; left:0; right:0;
+    display:flex; align-items:center; gap:14px;
+    padding: 10px 14px;
+    background: linear-gradient(to bottom, rgba(255,255,255,.96), rgba(255,255,255,.85) 70%, transparent);
+    z-index: 5;
+    pointer-events:none;
+  }
+  #bar > * { pointer-events:auto; }
+
+  .brand{
+    display:flex; align-items:baseline; gap:8px;
+    font-weight:600; letter-spacing:.02em; font-size:15px;
+  }
+  .brand .dot{
+    width:7px;height:7px;border-radius:50%;
+    background: var(--signal);
+    box-shadow: 0 0 0 3px var(--signal-dim);
+  }
+  .brand small{ color:var(--ink-dim); font-weight:400; font-size:11px; }
+
+  .spacer{ flex:1; }
+
+  button.chip{
+    font-family: var(--sans);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    color: var(--ink);
+    padding: 8px 13px;
+    border-radius: 8px;
+    font-size: 13px;
+    cursor: pointer;
+    display:flex; align-items:center; gap:7px;
+    box-shadow: 0 1px 3px rgba(0,0,0,.15);
+    transition: border-color .15s, background .15s;
+  }
+  button.chip:hover{ border-color: var(--signal); }
+  button.chip:active{ transform: translateY(1px); }
+  button.chip.active{ background: var(--signal-dim); border-color: var(--signal); color: #174ea6; font-weight:600; }
+  button.chip:disabled{ opacity:.4; cursor:not-allowed; }
+
+  /* ---- readout panel (bottom-left, instrument style) ---- */
+  #readout{
+    position:absolute; left:14px; bottom:14px;
+    background: rgba(255,255,255,.95);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 14px;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--ink-dim);
+    z-index: 5;
+    min-width: 200px;
+    box-shadow: 0 1px 4px rgba(0,0,0,.15);
+    backdrop-filter: blur(4px);
+  }
+  #readout .row{ display:flex; justify-content:space-between; gap:16px; }
+  #readout .row b{ color: var(--ink); font-weight:600; font-variant-numeric: tabular-nums; }
+  #readout .label{ letter-spacing:.06em; text-transform:uppercase; font-size:10px; }
+
+  /* ---- empty state ---- */
+  #empty{
+    position:absolute; inset:0;
+    display:flex; align-items:center; justify-content:center;
+    z-index: 4;
+    background: radial-gradient(ellipse at center, #ffffff 0%, var(--bg) 70%);
+  }
+  #empty .card{
+    text-align:center; max-width: 360px; padding: 0 24px;
+  }
+  #empty .ring{
+    width:64px; height:64px; margin: 0 auto 22px;
+    border-radius:50%;
+    border: 1.5px solid var(--signal-dim);
+    position:relative;
+  }
+  #empty .ring::before, #empty .ring::after{
+    content:""; position:absolute; inset:0; border-radius:50%;
+    border: 1.5px solid var(--signal);
+    opacity:0; animation: sweep 2.6s ease-out infinite;
+  }
+  #empty .ring::after{ animation-delay: 1.3s; }
+  @keyframes sweep{
+    0%{ transform:scale(.5); opacity:.9; }
+    100%{ transform:scale(1.8); opacity:0; }
+  }
+  #empty h1{ font-size:17px; font-weight:600; margin:0 0 8px; }
+  #empty p{ color:var(--ink-dim); font-size:13px; line-height:1.6; margin:0 0 22px; }
+
+  #toast{
+    position:absolute; bottom:14px; left:50%; transform:translateX(-50%);
+    background: var(--panel); border:1px solid var(--line);
+    padding:9px 16px; border-radius: 8px; font-size:12.5px;
+    color: var(--warn); z-index:6; display:none;
+  }
+
+  .maplibregl-ctrl-attrib{ font-size: 10px !important; }
+</style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<div id="bar">
+  <div class="brand"><span class="dot"></span>Offroute <small>offline map · GPS</small></div>
+  <div class="spacer"></div>
+  <button class="chip" id="btn-load">Load map file</button>
+  <button class="chip" id="btn-locate" disabled>Locate me</button>
+</div>
+
+<div id="readout" hidden>
+  <div class="row"><span class="label">file</span><b id="ro-file">—</b></div>
+  <div class="row"><span class="label">zoom range</span><b id="ro-zoom">—</b></div>
+  <div class="row"><span class="label">fix</span><b id="ro-fix">no signal</b></div>
+  <div class="row"><span class="label">accuracy</span><b id="ro-acc">—</b></div>
+</div>
+
+<div id="empty">
+  <div class="card">
+    <div class="ring"></div>
+    <h1>No offline map loaded</h1>
+    <p>Pick a <code>.pmtiles</code> file for your region (downloaded once, works forever after — see README for how to get one). It never leaves your device.</p>
+    <button class="chip active" id="btn-load-empty">Load map file</button>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let map, geoWatchId = null, userMarker = null, accCircleSourceAdded = false, firstFix = true;
+
+// ---------- toast ----------
+function toast(msg, ms = 3200){
+  const t = $("toast");
+  t.textContent = msg;
+  t.style.display = "block";
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.style.display = "none", ms);
+}
+
+// ---------- tiny IndexedDB handle store (remember the picked file across visits) ----------
+const idb = {
+  open(){
+    return new Promise((res, rej) => {
+      const r = indexedDB.open("offroute", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("kv");
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+  },
+  async set(key, val){
+    const db = await idb.open();
+    return new Promise((res, rej) => {
+      const tx = db.transaction("kv", "readwrite");
+      tx.objectStore("kv").put(val, key);
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+  },
+  async get(key){
+    const db = await idb.open();
+    return new Promise((res, rej) => {
+      const tx = db.transaction("kv", "readonly");
+      const q = tx.objectStore("kv").get(key);
+      q.onsuccess = () => res(q.result);
+      q.onerror = () => rej(q.error);
+    });
+  }
+};
+
+// ---------- simplified basemap style ----------
+// Works with the standard Protomaps basemap schema (source-layers: earth, water,
+// landuse, roads, buildings, boundaries, places, mask). If your file uses a
+// different schema (e.g. raw OpenMapTiles), rename the "source-layer" values below.
+function styleFor(sourceUrl){
+  return {
+    version: 8,
+    glyphs: "https://protomaps.github.io/basemaps-assets/fonts/{fontstack}/{range}.pbf",
+    sources: {
+      country: { type: "vector", url: "pmtiles://" + sourceUrl, attribution: '© <a href="https://openstreetmap.org">OpenStreetMap</a> contributors' }
+    },
+    layers: [
+      { id: "bg", type: "background", paint: { "background-color": "#f2efe9" } },
+      { id: "earth", source: "country", "source-layer": "earth", type: "fill", paint: { "fill-color": "#f7f5f0" } },
+      { id: "landuse", source: "country", "source-layer": "landuse", type: "fill", paint: { "fill-color": "#e3ead9", "fill-opacity": 0.7 } },
+      { id: "water", source: "country", "source-layer": "water", type: "fill", paint: { "fill-color": "#a9d3f2" } },
+      { id: "roads-casing", source: "country", "source-layer": "roads", type: "line",
+        paint: { "line-color": "#d6d2c4", "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.6, 12, 2.5, 16, 12] },
+        layout: { "line-cap": "round", "line-join": "round" } },
+      { id: "roads", source: "country", "source-layer": "roads", type: "line",
+        paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.4, 12, 1.6, 16, 8] },
+        layout: { "line-cap": "round", "line-join": "round" } },
+      { id: "buildings", source: "country", "source-layer": "buildings", type: "fill", minzoom: 14,
+        paint: { "fill-color": "#e2ded1", "fill-outline-color": "#cec7b3" } },
+      { id: "boundaries", source: "country", "source-layer": "boundaries", type: "line",
+        paint: { "line-color": "#b0aca3", "line-width": 1, "line-dasharray": [2, 2] } },
+      { id: "places", source: "country", "source-layer": "places", type: "symbol",
+        layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Regular"], "text-size": ["interpolate", ["linear"], ["zoom"], 5, 10, 12, 16] },
+        paint: { "text-color": "#3c4043", "text-halo-color": "#ffffff", "text-halo-width": 1.4 } }
+    ]
+  };
+}
+
+// ---------- load a pmtiles File object ----------
+async function loadPMTilesFile(file){
+  const protocol = new pmtiles.Protocol();
+  maplibregl.addProtocol("pmtiles", protocol.tile);
+  const p = new pmtiles.PMTiles(new pmtiles.FileSource(file));
+  protocol.add(p);
+
+  const header = await p.getHeader();
+  $("ro-file").textContent = file.name.length > 22 ? file.name.slice(0, 20) + "…" : file.name;
+  $("ro-zoom").textContent = `${header.minZoom}–${header.maxZoom}`;
+  $("readout").hidden = false;
+  $("empty").style.display = "none";
+  $("btn-locate").disabled = false;
+
+  const sourceKey = file.name; // matches p's key registered in protocol
+  const style = styleFor(sourceKey);
+
+  if (map){ map.remove(); }
+  map = new maplibregl.Map({
+    container: "map",
+    style,
+    center: [header.centerLon, header.centerLat],
+    zoom: Math.max(header.minZoom, Math.min(header.maxZoom, header.centerZoom || 6)),
+    attributionControl: { compact: true }
+  });
+  map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+}
+
+async function pickFile(){
+  try{
+    if (window.showOpenFilePicker){
+      const [handle] = await window.showOpenFilePicker({
+        types: [{ description: "PMTiles", accept: { "application/octet-stream": [".pmtiles"] } }]
+      });
+      await idb.set("handle", handle);
+      const file = await handle.getFile();
+      await loadPMTilesFile(file);
+    } else {
+      // Fallback for browsers without the File System Access API (Firefox, Safari)
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = ".pmtiles";
+      input.onchange = async () => {
+        if (input.files[0]) await loadPMTilesFile(input.files[0]);
+      };
+      input.click();
+    }
+  } catch(e){
+    if (e.name !== "AbortError") toast("Couldn't open that file: " + e.message);
+  }
+}
+
+$("btn-load").onclick = pickFile;
+$("btn-load-empty").onclick = pickFile;
+
+// try to silently reopen the last-used file on return visits
+(async () => {
+  try{
+    const handle = await idb.get("handle");
+    if (!handle) return;
+    const perm = await handle.queryPermission({ mode: "read" });
+    if (perm === "granted"){
+      const file = await handle.getFile();
+      await loadPMTilesFile(file);
+    } else {
+      toast("Tap “Load map file” to reopen your last map (permission needs a click to reconfirm).");
+    }
+  } catch(e){ /* handle stale or unavailable — user can just re-pick */ }
+})();
+
+// ---------- GPS ----------
+$("btn-locate").onclick = () => {
+  if (geoWatchId !== null){
+    navigator.geolocation.clearWatch(geoWatchId);
+    geoWatchId = null;
+    $("btn-locate").classList.remove("active");
+    $("ro-fix").textContent = "no signal";
+    $("ro-acc").textContent = "—";
+    return;
+  }
+  if (!navigator.geolocation){
+    toast("Geolocation isn't available in this browser.");
+    return;
+  }
+  $("btn-locate").classList.add("active");
+  $("ro-fix").textContent = "acquiring…";
+  firstFix = true;
+  geoWatchId = navigator.geolocation.watchPosition(onFix, onFixError, {
+    enableHighAccuracy: true,
+    maximumAge: 2000,
+    timeout: 15000
+  });
+};
+
+function onFix(pos){
+  const { latitude, longitude, accuracy } = pos.coords;
+  $("ro-fix").textContent = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+  $("ro-acc").textContent = `±${Math.round(accuracy)} m`;
+
+  if (!userMarker){
+    const el = document.createElement("div");
+    el.style.cssText = `width:16px;height:16px;border-radius:50%;background:#1a73e8;
+      border:3px solid #ffffff; box-shadow:0 0 0 1px rgba(0,0,0,.15), 0 0 0 8px rgba(26,115,232,.25);`;
+    userMarker = new maplibregl.Marker({ element: el }).setLngLat([longitude, latitude]).addTo(map);
+  } else {
+    userMarker.setLngLat([longitude, latitude]);
+  }
+
+  if (firstFix && map){
+    map.easeTo({ center: [longitude, latitude], zoom: Math.max(map.getZoom(), 14) });
+    firstFix = false;
+  }
+}
+
+function onFixError(err){
+  $("ro-fix").textContent = "no signal";
+  toast("GPS: " + err.message);
+}
+
+// ---------- PWA install ----------
+if ("serviceWorker" in navigator){
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  });
+}
+</script>
+</body>
+</html>
